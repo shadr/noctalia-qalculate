@@ -213,7 +213,7 @@ function render()
             if e then noctalia.copyToClipboard(e.result, "text/plain") end
         end
         local onRemove = function()
-            if history[i] then
+            if history[idx] then
                 table.remove(history, idx)
                 saveHistory()
                 render()
