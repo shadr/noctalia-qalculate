@@ -197,10 +197,17 @@ function onCloseClicked()
     panel.close()
 end
 
+function onKey(chord, pressed, repeated)
+    if chord == "ctrl+c" then
+        onCopyResult()
+    end
+end
+
 function render()
     local historyItems = {}
     for idx, entry in ipairs(history) do
         local i = idx - 1
+
         local onCopy = function()
             local e = history[idx]
             if e then noctalia.copyToClipboard(e.result, "text/plain") end
@@ -212,6 +219,7 @@ function render()
                 render()
             end
         end
+
         table.insert(historyItems,
             ui.row({ gap = 8, align = "center", key = `h{i}`, fill = "surface_variant", radius = 8, paddingH = 12 }, {
                 ui.label({
@@ -233,6 +241,7 @@ function render()
                 ui.button({ glyph = "trash", variant = "ghost", onClick = onRemove }),
             }))
     end
+
     if #history > 0 then
         table.insert(historyItems, ui.button({
             text = "Clear history",
