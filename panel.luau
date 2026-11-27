@@ -193,10 +193,6 @@ function onClearHistory()
     render()
 end
 
-function onCloseClicked()
-    panel.close()
-end
-
 function onKey(chord, pressed, repeated)
     if chord == "ctrl+c" then
         onCopyResult()
@@ -220,33 +216,43 @@ function render()
             end
         end
 
+        local is_entry_expression_too_long = string.len(entry.expression) > 40
+        -- Using ternary if select parameters for expression ui label
+        -- if expression is too long we need to make it multiline
+        -- maxLines doesn't have an effect without limiting width of the label
+        -- flexGrow provides the width value
+        -- chosen flexGrow = 2 so that expression label would be longer than the answer label
+        local expression_max_lines = is_entry_expression_too_long and 3 or 1
+        local expression_flex_grow = is_entry_expression_too_long and 2 or 0
         table.insert(historyItems,
-            ui.row({ gap = 8, align = "center", key = `h{i}`, fill = "surface_variant", radius = 8, paddingH = 12 }, {
-                ui.label({
-                    text = `{entry.expression}`,
-                    maxLines = 1,
-                    color = "secondary",
-                }),
-                ui.label({
-                    text = "=",
-                    color = "on_surface_variant",
-                }),
-                ui.label({
-                    text = `{entry.result}`,
-                    flexGrow = 1,
-                    maxLines = 1,
-                    color = "tertiary",
-                }),
-                ui.button({ glyph = "copy", variant = "ghost", onClick = onCopy }),
-                ui.button({ glyph = "trash", variant = "ghost", onClick = onRemove }),
-            }))
+            ui.row(
+                { gap = 6, align = "center", key = `h{i}`, fill = "surface_variant", radius = 8, paddingH = 12 },
+                {
+                    ui.label({
+                        text = `{entry.expression}`,
+                        maxLines = expression_max_lines,
+                        flexGrow = expression_flex_grow,
+                        color = "secondary",
+                    }),
+                    ui.label({
+                        text = "=",
+                        color = "on_surface_variant",
+                    }),
+                    ui.label({
+                        text = `{entry.result}`,
+                        flexGrow = 1,
+                        color = "tertiary",
+                    }),
+                    ui.button({ glyph = "copy", variant = "ghost", onClick = onCopy }),
+                    ui.button({ glyph = "trash", variant = "ghost", onClick = onRemove }),
+                }))
     end
 
     if #history > 0 then
         table.insert(historyItems, ui.button({
             text = "Clear history",
             variant = "ghost",
-            onClick = "onClearHistory",
+            onClick = onClearHistory,
         }))
     end
 
@@ -255,8 +261,8 @@ function render()
             key = "input",
             placeholder = noctalia.tr("expression_prompt"),
             focus = true,
-            onChange = "onInputChange",
-            onSubmit = "onInputSubmit",
+            onChange = onInputChange,
+            onSubmit = onInputSubmit,
         }),
 
         ui.row({ gap = 8, align = "center", height = 28 }, {
