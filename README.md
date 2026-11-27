@@ -10,7 +10,7 @@ A Noctalia plugin that provides a quick calculator panel powered by qalculate.
 
 - Uses amazing [libqalculate](https://github.com/qalculate/libqalculate)
 - Persistent expression history
-- ~~Copy results to clipboard~~
+- Copy results to clipboard (via a dedicated button or Ctrl+C shortcut)
 
 ## Requirements
 
@@ -50,7 +50,7 @@ noctalia msg panel-toggle shadr/noctalia-qalculate:panel
 Once the panel is open:
 
 - **Enter** - Save current calculation to history
-- ~~**Ctrl+C** - Copy result to the clipboard~~ currently not supported in Noctalia v5
+- **Ctrl+C** - Copy result to the clipboard
 - **Esc** - Close panel
 
 ## Key Binding Examples
