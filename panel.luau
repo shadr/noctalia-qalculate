@@ -208,6 +208,10 @@ function render()
             local e = history[idx]
             if e then noctalia.copyToClipboard(e.result, "text/plain") end
         end
+        local onCopyExpression = function()
+            local e = history[idx]
+            if e then noctalia.copyToClipboard(e.expression, "text/plain") end
+        end
         local onRemove = function()
             if history[idx] then
                 table.remove(history, idx)
@@ -244,6 +248,7 @@ function render()
                         color = "tertiary",
                     }),
                     ui.button({ glyph = "copy", variant = "ghost", onClick = onCopy }),
+                    ui.button({ glyph = "math-function", variant = "ghost", onClick = onCopyExpression }),
                     ui.button({ glyph = "trash", variant = "ghost", onClick = onRemove }),
                 }))
     end
