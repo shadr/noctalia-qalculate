@@ -9,6 +9,9 @@ local warningText = ""
 local errorText = ""
 local expressionText = ""
 local history = {}
+local historyIndex = nil -- nil = not navigating; otherwise 1-based index into history
+local navDraft = ""      -- input text saved when navigation starts
+local navEpoch = 0       -- bumped to reseed the input (fresh key re-seeds and re-focuses)
 
 local HOME = noctalia.getenv("HOME") or ""
 local HISTORY_DIR = HOME .. "/.config/noctalia-qalculate"
@@ -101,9 +104,40 @@ end
 function onOpen(_context)
     inputText = ""
     calculating = false
+    historyIndex = nil
+    navDraft = ""
+    navEpoch = navEpoch + 1
     clearResults()
     loadHistory()
     render()
+end
+
+-- Shell-style history navigation: Up walks toward older entries, Down walks
+-- back (past the newest entry restores the text typed before navigation began).
+local function navigateHistory(delta)
+    if #history == 0 then
+        return
+    end
+    if historyIndex == nil then
+        if delta < 0 then
+            return
+        end
+        navDraft = inputText
+        historyIndex = 1
+    elseif delta > 0 and historyIndex < #history then
+        historyIndex = historyIndex + 1
+    elseif delta < 0 then
+        historyIndex = historyIndex - 1
+        if historyIndex < 1 then
+            historyIndex = nil
+        end
+    end
+
+    local text = historyIndex and history[historyIndex].expression or navDraft
+    inputText = text
+    navEpoch = navEpoch + 1 -- fresh input key: reseeds value and re-focuses
+    render()
+    onInputChange(text) -- recalculate the navigated-to expression
 end
 
 function onInputChange(value)
@@ -177,6 +211,8 @@ function onInputSubmit(value)
             submittedText = value
         end
     end
+    historyIndex = nil
+    navDraft = ""
 end
 
 function onCopyResult()
@@ -189,6 +225,7 @@ end
 
 function onClearHistory()
     history = {}
+    historyIndex = nil
     saveHistory()
     render()
 end
@@ -196,6 +233,10 @@ end
 function onKey(chord, pressed, repeated)
     if chord == "ctrl+c" then
         onCopyResult()
+    elseif pressed and chord == "Up" then
+        navigateHistory(-1)
+    elseif pressed and chord == "Down" then
+        navigateHistory(1)
     end
 end
 
@@ -215,6 +256,9 @@ function render()
         local onRemove = function()
             if history[idx] then
                 table.remove(history, idx)
+                if historyIndex and historyIndex > #history then
+                    historyIndex = nil
+                end
                 saveHistory()
                 render()
             end
@@ -263,7 +307,8 @@ function render()
 
     panel.render(ui.column({ flexGrow = 1, gap = 12, align = "stretch" }, {
         ui.input({
-            key = "input",
+            key = `input:{navEpoch}`,
+            value = inputText,
             placeholder = noctalia.tr("expression_prompt"),
             focus = true,
             onChange = onInputChange,

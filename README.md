@@ -50,6 +50,7 @@ noctalia msg panel-toggle shadr/noctalia-qalculate:panel
 Once the panel is open:
 
 - **Enter** - Save current calculation to history
+- **Up / Down** - Select previous/next history entry
 - **Ctrl+C** - Copy result to the clipboard
 - **Esc** - Close panel
 
