@@ -228,12 +228,8 @@ local function requestRender(value)
             render()
             return
         end
-        if res.exitCode ~= 0 then
-            noctalia.log(`qalculate render: qalc -latex exitCode={res.exitCode} stdout={res.stdout}`)
-        end
         local latex = res.stdout:match("%$(.-)%$")
         if not latex then
-            noctalia.log(`qalculate render: no $...$ span in qalc -latex output: {res.stdout}`)
             render()
             return
         end
@@ -330,6 +326,11 @@ local function requestRender(value)
             "\\documentclass[preview,12pt]{standalone}",
             "\\usepackage{xcolor}",
             "\\usepackage{amsmath,amssymb,siunitx}",
+            -- qalc -latex emits \product_{...}^{...} for product(),
+            -- but LaTeX has no \product (only \prod); alias it so
+            -- product() renders instead of failing with
+            -- "Undefined control sequence".
+            "\\let\\product\\prod",
             "\\begin{document}",
             "\\Large",
             "\\color[HTML]{" .. color:sub(2) .. "}",
