@@ -465,6 +465,13 @@ function onInputChange(value)
     end
 
     calculating = true
+    -- Start the SVG chain alongside the plain qalc run instead of
+    -- waiting for it; the chain's stale checks re-dispatch if the
+    -- input moves on, and onQalcResult's requestRender below is a
+    -- no-op while it is in flight.
+    if noctalia.getConfig("render") ~= false then
+        requestRender(value)
+    end
     local ok = noctalia.runAsync(generateQalcCommand(), onQalcResult)
 
     if not ok then
