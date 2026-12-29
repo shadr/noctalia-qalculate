@@ -10,10 +10,8 @@ local errorText = ""
 local expressionText = ""
 local renderUri = "" -- data:image/svg+xml;base64,... for the current result; "" = show text
 local renderW, renderH = 0, 0
--- Fixed height of the result card (above the input): plain-text
--- results and SVG renders both live in this slot, so swapping
--- between them never moves the input or history below. SVG renders
--- are capped to this height (see render()).
+-- Fixed result-card height: text and SVG share the slot, so the
+-- swap never moves the input/history below.
 local RESULT_HEIGHT = 120
 local MAX_RENDER_CACHE = 30
 local renderCache = {} -- latex .. "\0" .. color -> { uri = ..., width = ..., height = ... }
@@ -72,11 +70,8 @@ local function clearResults()
     renderW, renderH = 0, 0
 end
 
--- Reset per-open state (input + result card + in-flight flags).
--- Used by both onOpen and onClose: clearing on close makes the
--- retained tree already empty when the panel reopens, so no stale
--- result/SVG flashes for a few frames before onOpen's render
--- replaces it.
+-- Reset per-open state. onClose clears the retained tree so no
+-- stale result/SVG flashes on reopen before onOpen's render.
 local function resetState()
     inputText = ""
     calculating = false
@@ -130,21 +125,14 @@ local function parseQalcOutput(output)
     end
 end
 
--- Render the current expression as an SVG data URI, driving TeX Live
--- + dvisvgm directly from Lua (no python). Intermediates live in one
--- fixed temp dir (/dev/shm, fallback /tmp), overwritten each render
--- and removed once the SVG is read; only the
--- data:image/svg+xml;base64 URI survives, passed straight to
--- ui.image's `path` (verified to work). Any failure (qalc, latex,
--- dvisvgm) leaves the plain-text result shown.
+-- Render the expression as an SVG data URI via TeX Live + dvisvgm.
+-- Intermediates live in one fixed temp dir, overwritten each render
+-- and removed once read. Any failure leaves the plain-text result.
 local base64 = require("./base64.luau")
 
--- qalc's \num{+infinity} / \num{-infinity} (with or without an optional
--- argument) is rejected by siunitx; map it to the infinity symbol.
--- qalc also emits a Unicode minus (U+2212, UTF-8 \226\136\146) inside
--- \tothe{...} for negative unit exponents (e.g. "V^-1" becomes
--- \V\tothe{−1}); LaTeX rejects it ("Unicode character − (U+2212) not
--- set up for use with LaTeX"), so map it to an ASCII hyphen.
+-- siunitx rejects \num{±infinity} and the U+2212 minus qalc emits
+-- in \tothe{...} (e.g. "V^-1" -> \V\tothe{−1}); map both to
+-- LaTeX-safe forms.
 local function sanitizeMath(math)
     local function repl(sign)
         return (sign == "-" and "-" or "+") .. "\\infty"
@@ -155,8 +143,7 @@ local function sanitizeMath(math)
     return math
 end
 
--- Width/height from the <svg> tag, pt converted to px at 200 dpi.
--- Lua patterns have no alternation, so try each unit separately.
+-- Width/height from the <svg> tag, pt -> px at 200 dpi.
 local function parseSvgSize(svg)
     local w, h = svg:match("width=['\"]([%d%.]+)pt['\"][^>]*%sheight=['\"]([%d%.]+)pt['\"]")
     if w then
@@ -172,9 +159,7 @@ local function parseSvgSize(svg)
     return nil
 end
 
--- One fixed temp dir, overwritten on every render: /dev/shm is tmpfs
--- (RAM, gone on reboot), /tmp as fallback. Nothing accumulates; the
--- intermediates are removed after each render (see cleanupDir).
+-- One fixed temp dir (/dev/shm, fallback /tmp), overwritten per render.
 local function renderDir()
     if noctalia.fileExists("/dev/shm") then
         return "/dev/shm/noctalia-qalculate"
@@ -294,9 +279,7 @@ local function requestRender(value)
                 render()
                 return
             end
-            -- Glyphs arrive as <use> inside <g fill='...'> groups; a
-            -- matching stroke on the group fattens thin edges (fill is
-            -- inherited, stroke too); 0.4pt per user preference.
+            -- Stroke fattens thin glyph edges (fill/stroke inherit).
             svg = svg:gsub("<g fill='(#[0-9a-fA-F]+)'>", function(hex)
                 return "<g fill='" .. hex .. "' stroke='" .. hex .. "' stroke-width='0.4'>"
             end)
@@ -306,7 +289,14 @@ local function requestRender(value)
                 render()
                 return
             end
-            renderUri, renderW, renderH = "data:image/svg+xml;base64," .. base64.encode(svg), w, h
+            -- Bake display size into the <svg> tag (dvisvgm sizes
+            -- it in pt; first raster at that size looks thin until
+            -- re-rastered). Cap at 472: room for the copy button.
+            local scale = math.min(1, 472 / w, RESULT_HEIGHT / h)
+            local dw, dh = math.floor(w * scale), math.floor(h * scale)
+            svg = svg:gsub("width='[%d%.]+%a+' height='[%d%.]+%a+'",
+                "width='" .. dw .. "' height='" .. dh .. "'")
+            renderUri, renderW, renderH = "data:image/svg+xml;base64," .. base64.encode(svg), dw, dh
             renderCachePut(latex .. "\0" .. color,
                 { uri = renderUri, width = renderW, height = renderH })
             render()
@@ -324,9 +314,7 @@ local function requestRender(value)
                 return
             end
             rendering = true
-            -- --output= (long form with =): the -o short form loses its
-            -- argument through runAsync's argv handling (dvisvgm then
-            -- reports "option -o: string argument 'pattern' expected").
+            -- --output=: the -o short form loses its argument.
             local ok = noctalia.runAsync(
                 { "dvisvgm", "--no-fonts", "--bbox=3", "--output=" .. svgPath, dviPath }, onDvisvgm)
             if not ok then
@@ -345,18 +333,12 @@ local function requestRender(value)
         local math = sanitizeMath(latex:sub(2, -2))
         local doc = table.concat({
             "\\documentclass[preview,12pt]{standalone}",
-            -- lmodern: siunitx's micro prefix (\us, \micro, ...) is
-            -- drawn from textcomp's tcrm font, whose .gf dvisvgm
-            -- fails to generate, leaving the µ glyph undefined in
-            -- the SVG (invisible). lmodern provides its own TS1
-            -- font that dvisvgm converts, so µ renders.
+            -- lmodern: its TS1 font renders µ, which tcrm's .gf
+            -- dvisvgm fails to generate.
             "\\usepackage{lmodern}",
             "\\usepackage{xcolor}",
             "\\usepackage{amsmath,amssymb,siunitx}",
-            -- qalc -latex emits \product_{...}^{...} for product(),
-            -- but LaTeX has no \product (only \prod); alias it so
-            -- product() renders instead of failing with
-            -- "Undefined control sequence".
+            -- LaTeX has no \product (only \prod); alias it.
             "\\let\\product\\prod",
             "\\begin{document}",
             "\\Large",
@@ -397,15 +379,12 @@ function onOpen(_context)
 end
 
 function onClose()
-    -- Pre-clear the retained tree (see resetState): if the host
-    -- paints the last tree on reopen before onOpen runs, it is
-    -- already empty.
+    -- Pre-clear the retained tree (see resetState).
     resetState()
     render()
 end
 
--- Shell-style history navigation: Up walks toward older entries, Down walks
--- back (past the newest entry restores the text typed before navigation began).
+-- History navigation: Up walks older, Down back; past newest restores the draft.
 local function navigateHistory(delta)
     if #history == 0 then
         return
@@ -558,11 +537,7 @@ function render()
         end
 
         local is_entry_expression_too_long = string.len(entry.expression) > 40
-        -- Using ternary if select parameters for expression ui label
-        -- if expression is too long we need to make it multiline
-        -- maxLines doesn't have an effect without limiting width of the label
-        -- flexGrow provides the width value
-        -- chosen flexGrow = 2 so that expression label would be longer than the answer label
+        -- Long expressions go multiline (flexGrow 2 outgrows the answer label).
         local expression_max_lines = is_entry_expression_too_long and 3 or 1
         local expression_flex_grow = is_entry_expression_too_long and 2 or 0
         table.insert(historyItems,
@@ -604,33 +579,37 @@ function render()
         color = "primary",
         flexGrow = 1,
     })
-    if renderUri ~= "" and renderW > 0 and renderH > 0 then
-        local scale = math.min(1, 520 / renderW, RESULT_HEIGHT / renderH)
+    local isSvg = renderUri ~= "" and renderW > 0 and renderH > 0
+    if isSvg then
+        -- Fixed size (no flexGrow): growing the rect after the
+        -- first paint forces a second raster pass.
         resultNode = ui.image({
             key = "result",
             path = renderUri,
-            width = math.floor(renderW * scale),
-            height = math.floor(renderH * scale),
+            width = renderW,
+            height = renderH,
             fit = "contain",
-            flexGrow = 1,
         })
     end
 
-    -- Result card: its own visual card, above or below the input per
-    -- the "result_position" select setting ("above" / "below",
-    -- default "above"). Either way the card is always rendered at
-    -- fixed height, empty or not, so the input stays at a constant
-    -- offset and the text -> SVG swap happens in place inside the
-    -- card. The copy button is likewise always rendered (only
-    -- enabled/disabled), so its space stays constant too and the
-    -- result keeps the same width whether or not there is a
-    -- copyable answer yet.
+    -- Result card: always present at fixed height (above/below
+    -- per "result_position"), so the swap happens in place.
+    -- Two zones: result zone flexes, button zone is fixed 32px,
+    -- so the button's x is constant in every state.
     local resultCard = ui.row({
         gap = 8, align = "center", height = RESULT_HEIGHT,
         fill = "surface_variant", radius = 8, paddingH = 12,
     }, {
-        resultNode,
-        ui.button({ glyph = "copy", variant = "ghost", onClick = "onCopyResult", enabled = answerText ~= "" }),
+        ui.row({
+            flexGrow = 1, align = "center", justify = "center",
+            height = RESULT_HEIGHT,
+        }, { resultNode }),
+        ui.row({
+            width = 32, align = "center", justify = "center",
+            height = RESULT_HEIGHT,
+        }, {
+            ui.button({ glyph = "copy", variant = "ghost", onClick = "onCopyResult", enabled = answerText ~= "" }),
+        }),
     })
 
     local inputNode = ui.input({
