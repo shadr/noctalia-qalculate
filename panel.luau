@@ -141,12 +141,17 @@ local base64 = require("./base64.luau")
 
 -- qalc's \num{+infinity} / \num{-infinity} (with or without an optional
 -- argument) is rejected by siunitx; map it to the infinity symbol.
+-- qalc also emits a Unicode minus (U+2212, UTF-8 \226\136\146) inside
+-- \tothe{...} for negative unit exponents (e.g. "V^-1" becomes
+-- \V\tothe{−1}); LaTeX rejects it ("Unicode character − (U+2212) not
+-- set up for use with LaTeX"), so map it to an ASCII hyphen.
 local function sanitizeMath(math)
     local function repl(sign)
         return (sign == "-" and "-" or "+") .. "\\infty"
     end
     math = math:gsub("\\num%[.-%]%s*{([+-])%s*infinity}", repl)
     math = math:gsub("\\num%s*{([+-])%s*infinity}", repl)
+    math = math:gsub(string.char(226, 136, 146), "-")
     return math
 end
 
@@ -340,6 +345,12 @@ local function requestRender(value)
         local math = sanitizeMath(latex:sub(2, -2))
         local doc = table.concat({
             "\\documentclass[preview,12pt]{standalone}",
+            -- lmodern: siunitx's micro prefix (\us, \micro, ...) is
+            -- drawn from textcomp's tcrm font, whose .gf dvisvgm
+            -- fails to generate, leaving the µ glyph undefined in
+            -- the SVG (invisible). lmodern provides its own TS1
+            -- font that dvisvgm converts, so µ renders.
+            "\\usepackage{lmodern}",
             "\\usepackage{xcolor}",
             "\\usepackage{amsmath,amssymb,siunitx}",
             -- qalc -latex emits \product_{...}^{...} for product(),
