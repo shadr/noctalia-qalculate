@@ -72,6 +72,22 @@ local function clearResults()
     renderW, renderH = 0, 0
 end
 
+-- Reset per-open state (input + result card + in-flight flags).
+-- Used by both onOpen and onClose: clearing on close makes the
+-- retained tree already empty when the panel reopens, so no stale
+-- result/SVG flashes for a few frames before onOpen's render
+-- replaces it.
+local function resetState()
+    inputText = ""
+    calculating = false
+    rendering = false
+    submittedText = ""
+    historyIndex = nil
+    navDraft = ""
+    navEpoch = navEpoch + 1
+    clearResults()
+end
+
 local function parseQalcOutput(output)
     clearResults()
     local trimmed = noctalia.string.trim(output)
@@ -364,13 +380,16 @@ local function requestRender(value)
 end
 
 function onOpen(_context)
-    inputText = ""
-    calculating = false
-    historyIndex = nil
-    navDraft = ""
-    navEpoch = navEpoch + 1
-    clearResults()
+    resetState()
     loadHistory()
+    render()
+end
+
+function onClose()
+    -- Pre-clear the retained tree (see resetState): if the host
+    -- paints the last tree on reopen before onOpen runs, it is
+    -- already empty.
+    resetState()
     render()
 end
 
