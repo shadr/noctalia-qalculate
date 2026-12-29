@@ -16,6 +16,15 @@ A Noctalia plugin that provides a quick calculator panel powered by qalculate.
 
 - [noctalia v5](https://github.com/noctalia-dev/noctalia)
 - [qalc](https://github.com/qalculate/libqalculate)
+- (Optional, for expression rendering) TeX Live — see below
+
+## Expression rendering
+
+The current result is rendered as a typeset SVG (fractions, roots, integrals, units), replacing the plain-text result. The panel drives TeX Live directly from Lua: it writes a standalone `.tex` document, runs `latex` then `dvisvgm --no-fonts --bbox=3`, and base64-encodes the SVG into a `data:image/svg+xml;base64,...` URI for `ui.image` (verified to work — no Python, no helper scripts). `qalc -latex`'s [siunitx](https://tex.stackexchange.com/questions/37298/what-is-the-siunitx-package) commands (`\qty`, `\num`, `\unit`, …) are handled natively. Intermediate `.tex`/`.dvi`/`.svg` files live in a single fixed temp directory (`/dev/shm/noctalia-qalculate`, falling back to `/tmp/noctalia-qalculate`), overwritten on each render and removed after the SVG is read.
+
+Results are cached per expression + theme color (capped at 30 entries, oldest evicted first); the plain-text result shows first and is swapped for the SVG once rendering finishes. Any failure (missing `latex`/`dvisvgm`, unrenderable LaTeX) leaves the text result in place. History entries stay plain text.
+
+Toggle: Noctalia Settings → Plugins → Quick Qalculate → **Render Expressions as SVG**.
 
 ## Installation
 

@@ -4,6 +4,10 @@
     "unicode": {
       "label": "Unicode Output",
       "description": "Enable Unicode output"
+    },
+    "render": {
+      "label": "Render Expressions as SVG",
+      "description": "Render the current result as a typeset SVG; falls back to plain text if unavailable"
     }
   }
 }

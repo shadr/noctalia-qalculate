@@ -8,6 +8,12 @@ local answerText = ""
 local warningText = ""
 local errorText = ""
 local expressionText = ""
+local renderUri = "" -- data:image/svg+xml;base64,... for the current result; "" = show text
+local renderW, renderH = 0, 0
+local MAX_RENDER_CACHE = 30
+local renderCache = {} -- latex .. "\0" .. color -> { uri = ..., width = ..., height = ... }
+local renderCacheOrder = {} -- cache keys, oldest first (for eviction)
+local rendering = false
 local history = {}
 local historyIndex = nil -- nil = not navigating; otherwise 1-based index into history
 local navDraft = ""      -- input text saved when navigation starts
@@ -57,6 +63,8 @@ local function clearResults()
     warningText = ""
     errorText = ""
     expressionText = ""
+    renderUri = ""
+    renderW, renderH = 0, 0
 end
 
 local function parseQalcOutput(output)
@@ -98,6 +106,254 @@ local function parseQalcOutput(output)
         resultText = resultLine
     else
         resultText = resultLine
+    end
+end
+
+-- Render the current expression as an SVG data URI, driving TeX Live
+-- + dvisvgm directly from Lua (no python). Intermediates live in one
+-- fixed temp dir (/dev/shm, fallback /tmp), overwritten each render
+-- and removed once the SVG is read; only the
+-- data:image/svg+xml;base64 URI survives, passed straight to
+-- ui.image's `path` (verified to work). Any failure (qalc, latex,
+-- dvisvgm) leaves the plain-text result shown.
+local base64 = require("./base64.luau")
+
+-- qalc's \num{+infinity} / \num{-infinity} (with or without an optional
+-- argument) is rejected by siunitx; map it to the infinity symbol.
+local function sanitizeMath(math)
+    local function repl(sign)
+        return (sign == "-" and "-" or "+") .. "\\infty"
+    end
+    math = math:gsub("\\num%[.-%]%s*{([+-])%s*infinity}", repl)
+    math = math:gsub("\\num%s*{([+-])%s*infinity}", repl)
+    return math
+end
+
+-- Width/height from the <svg> tag, pt converted to px at 200 dpi.
+-- Lua patterns have no alternation, so try each unit separately.
+local function parseSvgSize(svg)
+    local w, h = svg:match("width=['\"]([%d%.]+)pt['\"][^>]*%sheight=['\"]([%d%.]+)pt['\"]")
+    if w then
+        local function toPx(v)
+            return math.floor(tonumber(v) * 200 / 72 + 0.5)
+        end
+        return toPx(w), toPx(h)
+    end
+    w, h = svg:match("width=['\"]([%d%.]+)px['\"][^>]*%sheight=['\"]([%d%.]+)px['\"]")
+    if w then
+        return math.floor(tonumber(w) + 0.5), math.floor(tonumber(h) + 0.5)
+    end
+    return nil
+end
+
+-- One fixed temp dir, overwritten on every render: /dev/shm is tmpfs
+-- (RAM, gone on reboot), /tmp as fallback. Nothing accumulates; the
+-- intermediates are removed after each render (see cleanupDir).
+local function renderDir()
+    if noctalia.fileExists("/dev/shm") then
+        return "/dev/shm/noctalia-qalculate"
+    end
+    return "/tmp/noctalia-qalculate"
+end
+
+local function cleanupDir(dir)
+    for _, f in ipairs({ "expr.tex", "expr.dvi", "expr.svg", "expr.aux", "expr.log" }) do
+        noctalia.removeFile(dir .. "/" .. f)
+    end
+end
+local function renderCacheGet(key)
+    local entry = renderCache[key]
+    if entry then
+        -- Promote to most-recent so eviction drops least-recently used.
+        for i, k in ipairs(renderCacheOrder) do
+            if k == key then
+                table.remove(renderCacheOrder, i)
+                break
+            end
+        end
+        renderCacheOrder[#renderCacheOrder + 1] = key
+    end
+    return entry
+end
+
+local function renderCachePut(key, entry)
+    if not renderCache[key] then
+        renderCacheOrder[#renderCacheOrder + 1] = key
+    end
+    renderCache[key] = entry
+    while #renderCacheOrder > MAX_RENDER_CACHE do
+        renderCache[table.remove(renderCacheOrder, 1)] = nil
+    end
+end
+
+local function requestRender(value)
+    local renderSetting = noctalia.getConfig("render")
+    if renderSetting == false then
+        renderUri = ""
+        render()
+        return
+    end
+    if rendering then
+        return
+    end
+
+    local function generateLatexCommand(input)
+        local command = { "qalc", "-latex" }
+        if noctalia.getConfig("unicode") then
+            table.insert(command, "-u8")
+        else
+            table.insert(command, "+u8")
+        end
+        table.insert(command, "-s 'update exchange rates 1'")
+        table.insert(command, "-s 'decimal comma off'")
+        table.insert(command, shellQuote(input))
+        return table.concat(command, " ")
+    end
+
+    local function onLatexResult(res)
+        rendering = false
+        if inputText ~= value then
+            if inputText ~= "" then
+                requestRender(inputText)
+            end
+            return
+        end
+        if not (res and res.stdout) then
+            noctalia.log("qalculate render: qalc -latex failed (no result)")
+            render()
+            return
+        end
+        if res.exitCode ~= 0 then
+            noctalia.log(`qalculate render: qalc -latex exitCode={res.exitCode} stdout={res.stdout}`)
+        end
+        local latex = res.stdout:match("%$(.-)%$")
+        if not latex then
+            noctalia.log(`qalculate render: no $...$ span in qalc -latex output: {res.stdout}`)
+            render()
+            return
+        end
+        latex = "$" .. latex .. "$"
+        local color = noctalia.getColor("primary") or "#FFFFFF"
+        local cached = renderCacheGet(latex .. "\0" .. color)
+        if cached then
+            renderUri, renderW, renderH = cached.uri, cached.width, cached.height
+            render()
+            return
+        end
+
+        local dir = renderDir()
+        local texPath, dviPath, svgPath = dir .. "/expr.tex", dir .. "/expr.dvi", dir .. "/expr.svg"
+
+        local function stale()
+            if inputText ~= value then
+                if inputText ~= "" then
+                    requestRender(inputText)
+                end
+                return true
+            end
+            return false
+        end
+
+        local function onDvisvgm(r)
+            rendering = false
+            if stale() then
+                return
+            end
+            if not (r and r.exitCode == 0) then
+                noctalia.log(`qalculate render: dvisvgm failed exitCode={r and r.exitCode} stderr={r and r.stderr} stdout={r and r.stdout}`)
+                cleanupDir(dir)
+                render()
+                return
+            end
+            local svg, readErr = noctalia.readFile(svgPath)
+            cleanupDir(dir)
+            if not svg then
+                noctalia.log(`qalculate render: could not read {svgPath}: {readErr}`)
+                render()
+                return
+            end
+            -- Glyphs arrive as <use> inside <g fill='...'> groups; a
+            -- matching stroke on the group fattens thin edges (fill is
+            -- inherited, stroke too); 0.4pt per user preference.
+            svg = svg:gsub("<g fill='(#[0-9a-fA-F]+)'>", function(hex)
+                return "<g fill='" .. hex .. "' stroke='" .. hex .. "' stroke-width='0.4'>"
+            end)
+            local w, h = parseSvgSize(svg)
+            if not (w and h) then
+                noctalia.log("qalculate render: no width/height in dvisvgm SVG")
+                render()
+                return
+            end
+            renderUri, renderW, renderH = "data:image/svg+xml;base64," .. base64.encode(svg), w, h
+            renderCachePut(latex .. "\0" .. color,
+                { uri = renderUri, width = renderW, height = renderH })
+            render()
+        end
+
+        local function onLatexCompile(r)
+            rendering = false
+            if stale() then
+                return
+            end
+            if not (r and r.exitCode == 0) then
+                noctalia.log(`qalculate render: latex failed exitCode={r and r.exitCode} stderr={r and r.stderr} stdout={r and r.stdout}`)
+                cleanupDir(dir)
+                render()
+                return
+            end
+            rendering = true
+            -- --output= (long form with =): the -o short form loses its
+            -- argument through runAsync's argv handling (dvisvgm then
+            -- reports "option -o: string argument 'pattern' expected").
+            local ok = noctalia.runAsync(
+                { "dvisvgm", "--no-fonts", "--bbox=3", "--output=" .. svgPath, dviPath }, onDvisvgm)
+            if not ok then
+                noctalia.log("qalculate render: failed to start dvisvgm")
+                rendering = false
+                render()
+            end
+        end
+
+        local ok, mkdirErr = noctalia.mkdirAll(dir)
+        if not ok then
+            noctalia.log(`qalculate render: mkdirAll {dir} failed: {mkdirErr}`)
+            render()
+            return
+        end
+        local math = sanitizeMath(latex:sub(2, -2))
+        local doc = table.concat({
+            "\\documentclass[preview,12pt]{standalone}",
+            "\\usepackage{xcolor}",
+            "\\usepackage{amsmath,amssymb,siunitx}",
+            "\\begin{document}",
+            "\\Large",
+            "\\color[HTML]{" .. color:sub(2) .. "}",
+            "$" .. math .. "$",
+            "\\end{document}",
+        }, "\n")
+        local wrote, writeErr = noctalia.writeFile(texPath, doc)
+        if not wrote then
+            noctalia.log(`qalculate render: writeFile {texPath} failed: {writeErr}`)
+            render()
+            return
+        end
+        rendering = true
+        local started = noctalia.runAsync(
+            { "latex", "-interaction=nonstopmode", "-halt-on-error", "-output-directory=" .. dir, texPath },
+            onLatexCompile)
+        if not started then
+            noctalia.log("qalculate render: failed to start latex")
+            rendering = false
+            render()
+        end
+    end
+
+    rendering = true
+    local ok = noctalia.runAsync(generateLatexCommand(value), onLatexResult)
+    if not ok then
+        noctalia.log("qalculate render: failed to start qalc -latex")
+        rendering = false
+        render()
     end
 end
 
@@ -179,6 +435,7 @@ function onInputChange(value)
         end
         if res and res.stdout then
             parseQalcOutput(res.stdout)
+            requestRender(value)
             if inputText == submittedText and inputText ~= "" and answerText ~= "" then
                 submittedText = ""
                 addToHistory()
@@ -305,6 +562,24 @@ function render()
         }))
     end
 
+    local resultNode = ui.label({
+        key = "result",
+        text = resultText,
+        color = "primary",
+        flexGrow = 1,
+    })
+    if renderUri ~= "" and renderW > 0 and renderH > 0 then
+        local scale = math.min(1, 520 / renderW, 120 / renderH)
+        resultNode = ui.image({
+            key = "result",
+            path = renderUri,
+            width = math.floor(renderW * scale),
+            height = math.floor(renderH * scale),
+            fit = "contain",
+            flexGrow = 1,
+        })
+    end
+
     panel.render(ui.column({ flexGrow = 1, gap = 12, align = "stretch" }, {
         ui.input({
             key = `input:{navEpoch}`,
@@ -315,12 +590,8 @@ function render()
             onSubmit = onInputSubmit,
         }),
 
-        ui.row({ gap = 8, align = "center", height = 28 }, {
-            ui.label({
-                text = resultText,
-                color = "primary",
-                flexGrow = 1,
-            }),
+        ui.row({ gap = 8, align = "center" }, {
+            resultNode,
             ui.button({ glyph = "copy", variant = "ghost", onClick = "onCopyResult", visible = answerText ~= "" }),
         }),
 
