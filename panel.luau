@@ -10,6 +10,11 @@ local errorText = ""
 local expressionText = ""
 local renderUri = "" -- data:image/svg+xml;base64,... for the current result; "" = show text
 local renderW, renderH = 0, 0
+-- Fixed height of the result card (above the input): plain-text
+-- results and SVG renders both live in this slot, so swapping
+-- between them never moves the input or history below. SVG renders
+-- are capped to this height (see render()).
+local RESULT_HEIGHT = 120
 local MAX_RENDER_CACHE = 30
 local renderCache = {} -- latex .. "\0" .. color -> { uri = ..., width = ..., height = ... }
 local renderCacheOrder = {} -- cache keys, oldest first (for eviction)
@@ -569,7 +574,7 @@ function render()
         flexGrow = 1,
     })
     if renderUri ~= "" and renderW > 0 and renderH > 0 then
-        local scale = math.min(1, 520 / renderW, 120 / renderH)
+        local scale = math.min(1, 520 / renderW, RESULT_HEIGHT / renderH)
         resultNode = ui.image({
             key = "result",
             path = renderUri,
@@ -580,35 +585,54 @@ function render()
         })
     end
 
-    panel.render(ui.column({ flexGrow = 1, gap = 12, align = "stretch" }, {
-        ui.input({
-            key = `input:{navEpoch}`,
-            value = inputText,
-            placeholder = noctalia.tr("expression_prompt"),
-            focus = true,
-            onChange = onInputChange,
-            onSubmit = onInputSubmit,
-        }),
+    -- Result card: its own visual card, above or below the input per
+    -- the "result_position" select setting ("above" / "below",
+    -- default "above"). Either way the card is always rendered at
+    -- fixed height, empty or not, so the input stays at a constant
+    -- offset and the text -> SVG swap happens in place inside the
+    -- card. The copy button is likewise always rendered (only
+    -- enabled/disabled), so its space stays constant too and the
+    -- result keeps the same width whether or not there is a
+    -- copyable answer yet.
+    local resultCard = ui.row({
+        gap = 8, align = "center", height = RESULT_HEIGHT,
+        fill = "surface_variant", radius = 8, paddingH = 12,
+    }, {
+        resultNode,
+        ui.button({ glyph = "copy", variant = "ghost", onClick = "onCopyResult", enabled = answerText ~= "" }),
+    })
 
-        ui.row({ gap = 8, align = "center" }, {
-            resultNode,
-            ui.button({ glyph = "copy", variant = "ghost", onClick = "onCopyResult", visible = answerText ~= "" }),
-        }),
+    local inputNode = ui.input({
+        key = `input:{navEpoch}`,
+        value = inputText,
+        placeholder = noctalia.tr("expression_prompt"),
+        focus = true,
+        onChange = onInputChange,
+        onSubmit = onInputSubmit,
+    })
 
-        ui.label({
-            text = warningText,
-            color = "secondary",
-            visible = warningText ~= "",
-        }),
-
-        ui.label({
-            text = errorText,
-            color = "error",
-            visible = errorText ~= "",
-        }),
-
-        ui.scroll({ flexGrow = 1, gap = 6 }, {
-            ui.column({ gap = 6, align = "stretch" }, historyItems),
-        }),
+    local resultAbove = noctalia.getConfig("result_position") ~= "below"
+    local children = {}
+    if resultAbove then
+        table.insert(children, resultCard)
+    end
+    table.insert(children, inputNode)
+    if not resultAbove then
+        table.insert(children, resultCard)
+    end
+    table.insert(children, ui.label({
+        text = warningText,
+        color = "secondary",
+        visible = warningText ~= "",
     }))
+    table.insert(children, ui.label({
+        text = errorText,
+        color = "error",
+        visible = errorText ~= "",
+    }))
+    table.insert(children, ui.scroll({ flexGrow = 1, gap = 6 }, {
+        ui.column({ gap = 6, align = "stretch" }, historyItems),
+    }))
+
+    panel.render(ui.column({ flexGrow = 1, gap = 12, align = "stretch" }, children))
 end

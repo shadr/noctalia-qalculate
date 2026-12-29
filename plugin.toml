@@ -23,6 +23,17 @@ label_key       = "settings.render.label"
 description_key = "settings.render.description"
 default         = false
 
+[[setting]]
+key             = "result_position"
+type            = "select"
+label_key       = "settings.result_position.label"
+description_key = "settings.result_position.description"
+default         = "above"
+options         = [
+    { value = "above", label_key = "settings.result_position.options.above" },
+    { value = "below", label_key = "settings.result_position.options.below" },
+]
+
 
 
 [[panel]]
