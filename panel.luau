@@ -450,17 +450,18 @@ function onInputChange(value)
         end
         if res and res.stdout then
             parseQalcOutput(res.stdout)
-            requestRender(value)
+            requestRender(value) -- renders (text if disabled, SVG when done)
             if inputText == submittedText and inputText ~= "" and answerText ~= "" then
                 submittedText = ""
                 addToHistory()
                 return
             end
+            return -- no text-first paint; the render chain paints next
         else
             clearResults()
             errorText = "qalc failed"
+            render()
         end
-        render()
     end
 
     calculating = true
