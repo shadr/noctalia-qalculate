@@ -8,13 +8,13 @@ local answerText = ""
 local warningText = ""
 local errorText = ""
 local expressionText = ""
-local renderUri = "" -- data:image/svg+xml;base64,... for the current result; "" = show text
+local renderPath = "" -- absolute path to the current result's SVG file; "" = show text
 local renderW, renderH = 0, 0
 -- Fixed result-card height: text and SVG share the slot, so the
 -- swap never moves the input/history below.
 local RESULT_HEIGHT = 120
 local MAX_RENDER_CACHE = 30
-local renderCache = {} -- latex .. "\0" .. color -> { uri = ..., width = ..., height = ... }
+local renderCache = {} -- latex .. "\0" .. color -> { path = ..., width = ..., height = ... }
 local renderCacheOrder = {} -- cache keys, oldest first (for eviction)
 local rendering = false
 local history = {}
@@ -66,7 +66,7 @@ local function clearResults()
     warningText = ""
     errorText = ""
     expressionText = ""
-    renderUri = ""
+    renderPath = ""
     renderW, renderH = 0, 0
 end
 
@@ -125,10 +125,9 @@ local function parseQalcOutput(output)
     end
 end
 
--- Render the expression as an SVG data URI via TeX Live + dvisvgm.
--- Intermediates live in one fixed temp dir, overwritten each render
--- and removed once read. Any failure leaves the plain-text result.
-local base64 = require("./base64.luau")
+-- SVG via TeX Live + dvisvgm. Intermediates in a tmpfs dir, cleaned
+-- after read; finished SVG kept as a file for ui.image (paths only).
+-- Failures keep the text result.
 
 -- siunitx rejects \num{±infinity} and the U+2212 minus qalc emits
 -- in \tothe{...} (e.g. "V^-1" -> \V\tothe{−1}); map both to
@@ -172,6 +171,22 @@ local function cleanupDir(dir)
         noctalia.removeFile(dir .. "/" .. f)
     end
 end
+
+-- One file per cache entry, hashed from latex + color so entries
+-- don't share a path. cleanupDir removes expr.* only.
+local function renderFilePath(dir, key)
+    local h = 5381
+    for i = 1, #key do
+        h = (h * 33 + key:byte(i)) % 4294967296
+    end
+    local digits = "0123456789abcdef"
+    local hex = ""
+    for _ = 1, 8 do
+        hex = digits:sub(1 + h % 16, 1 + h % 16) .. hex
+        h = math.floor(h / 16)
+    end
+    return dir .. "/render-" .. hex .. ".svg"
+end
 local function renderCacheGet(key)
     local entry = renderCache[key]
     if entry then
@@ -193,14 +208,19 @@ local function renderCachePut(key, entry)
     end
     renderCache[key] = entry
     while #renderCacheOrder > MAX_RENDER_CACHE do
-        renderCache[table.remove(renderCacheOrder, 1)] = nil
+        local evictedKey = table.remove(renderCacheOrder, 1)
+        local evicted = renderCache[evictedKey]
+        renderCache[evictedKey] = nil
+        if evicted and evicted.path then
+            noctalia.removeFile(evicted.path)
+        end
     end
 end
 
 local function requestRender(value)
     local renderSetting = noctalia.getConfig("render")
     if renderSetting == false then
-        renderUri = ""
+        renderPath = ""
         render()
         return
     end
@@ -241,9 +261,10 @@ local function requestRender(value)
         end
         latex = "$" .. latex .. "$"
         local color = noctalia.getColor("primary") or "#FFFFFF"
-        local cached = renderCacheGet(latex .. "\0" .. color)
-        if cached then
-            renderUri, renderW, renderH = cached.uri, cached.width, cached.height
+        local cacheKey = latex .. "\0" .. color
+        local cached = renderCacheGet(cacheKey)
+        if cached and noctalia.fileExists(cached.path) then
+            renderPath, renderW, renderH = cached.path, cached.width, cached.height
             render()
             return
         end
@@ -296,9 +317,16 @@ local function requestRender(value)
             local dw, dh = math.floor(w * scale), math.floor(h * scale)
             svg = svg:gsub("width='[%d%.]+%a+' height='[%d%.]+%a+'",
                 "width='" .. dw .. "' height='" .. dh .. "'")
-            renderUri, renderW, renderH = "data:image/svg+xml;base64," .. base64.encode(svg), dw, dh
-            renderCachePut(latex .. "\0" .. color,
-                { uri = renderUri, width = renderW, height = renderH })
+            -- ui.image takes a path, not a data URI.
+            local path = renderFilePath(dir, cacheKey)
+            local wrote, writeErr = noctalia.writeFile(path, svg)
+            if not wrote then
+                noctalia.log(`qalculate render: writeFile {path} failed: {writeErr}`)
+                render()
+                return
+            end
+            renderPath, renderW, renderH = path, dw, dh
+            renderCachePut(cacheKey, { path = path, width = dw, height = dh })
             render()
         end
 
@@ -587,13 +615,13 @@ function render()
         color = "primary",
         flexGrow = 1,
     })
-    local isSvg = renderUri ~= "" and renderW > 0 and renderH > 0
+    local isSvg = renderPath ~= "" and renderW > 0 and renderH > 0
     if isSvg then
         -- Fixed size (no flexGrow): growing the rect after the
         -- first paint forces a second raster pass.
         resultNode = ui.image({
             key = "result",
-            path = renderUri,
+            path = renderPath,
             width = renderW,
             height = renderH,
             fit = "contain",
